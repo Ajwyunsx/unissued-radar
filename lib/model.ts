@@ -9,13 +9,19 @@
 // says the protocol RECORDS no token, and every dollar figure is this entry's own estimate.
 //
 // THE VALUE CURVE
-// Peers are the protocols that record a token with a market cap of $1M or more. On them we fit
+// Peers are the protocols that record a token with a market cap of $1M or more. Not every peer's market
+// cap tracks its TVL: a CEX, a bridge, a liquid-staking receipt, a restaking token, a stablecoin, an RWA
+// wrapper or a chain trades on things other than the TVL it custodies. Those records are set aside from
+// the fit (they stay in the validation set) because their market cap is structurally mispriced against
+// the money they hold. On the market-tracked peers we fit
 //
 //   log(mcap_usd) = b0 + b1 * log(tvl_usd)
 //
-// by iteratively reweighted least squares with a Huber loss (three passes, 1.345 sigma). The fit is
-// validated on five deterministic folds (fold = FNV-1a(slug) % 5): report held-out R^2 on log value and
-// MAPE on dollars. A pre-token protocol's base value is exp(b0 + b1 * log(tvl)).
+// by iteratively reweighted least squares with a Huber loss (three passes, 1.345 sigma). Both the
+// curated fit and the all-peer fit are validated on the same five deterministic folds
+// (fold = FNV-1a(slug) % 5) and scored on every peer, curated or not, so the two curves are compared on
+// identical records; the one with the lower held-out MAPE is used, and the comparison is stated on the
+// page. A pre-token protocol's base value is exp(b0 + b1 * log(tvl)).
 //
 // IMPLIED VALUE
 //
@@ -24,8 +30,10 @@
 //   implied  = round(base * growth * maturity)
 //
 // TOKEN ODDS
-// A small logistic score on (log TVL, age, chain count, category group) predicts whether a protocol
-// records a token; it is fit on all 758 protocols and validated on a held-out fold (AUC and Brier).
+// A small logistic score on (log TVL, age, chain count, seven market-tracked category groups) predicts
+// whether a protocol records a token; it is fit on all 758 protocols and validated on a held-out fold
+// (AUC and Brier). The coarser group set of the first model is refit alongside it and the better
+// held-out AUC wins, so the page's odds are never the weaker of the two.
 //
 // RANK RANGES
 // 200 seeded bootstrap draws (mulberry32, seed 20261210) resample the peer residuals of the value
@@ -88,7 +96,7 @@ export const MODEL: ModelConstants = {
   value_ceiling: 100_000_000_000_000,
 };
 
-export const MODEL_VERSION = 'unissued-1.0';
+export const MODEL_VERSION = 'unissued-1.1';
 export const BOARD_ROWS = 198;
 export const EARLY_ROWS = 158;
 export const LIVE_ROWS = 12;
@@ -99,8 +107,13 @@ export interface ValueCurve {
   scale: number;
   residuals: number[];
   n: number;
+  n_all: number;
+  excluded: number;
+  mode: 'curated' | 'global';
   r2: number;
   mape: number;
+  r2_all: number;
+  mape_all: number;
   folds: number;
 }
 
@@ -110,8 +123,12 @@ export interface OddsModel {
   w: number[];
   auc: number;
   brier: number;
+  auc_base: number;
+  brier_base: number;
+  variant: 'market-groups' | 'simple-groups';
   n: number;
   positives: number;
+  features: number;
 }
 
 export interface BoardRow {
@@ -154,8 +171,20 @@ export interface RadarData {
   floor_usd: number;
   model_version: string;
   model: ModelConstants;
-  curve: { b0: number; b1: number; n: number; r2: number; mape: number; folds: number };
-  odds: { auc: number; brier: number; n: number; positives: number };
+  curve: {
+    b0: number;
+    b1: number;
+    n: number;
+    n_all: number;
+    excluded: number;
+    mode: 'curated' | 'global';
+    r2: number;
+    mape: number;
+    r2_all: number;
+    mape_all: number;
+    folds: number;
+  };
+  odds: { auc: number; brier: number; auc_base: number; brier_base: number; variant: string; features: number; n: number; positives: number };
   counts: { protocols: number; watchlist: number; board: number; early: number; live: number; peers: number };
   rows: BoardRow[];
   live: LiveRow[];
@@ -232,9 +261,60 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return isPreToken(p) && p.category !== 'CEX' && !VERSIONED.test(p.name);
 }
 
-export function peersOf(snapshot: Snapshot, model: ModelConstants = MODEL): SnapshotProtocol[] {
+/**
+ * Categories whose token market cap tends to track the protocol's TVL: the venue's fee or credit flow is
+ * what the token is a claim on. Everything else — CEX, bridge (all three kinds), liquid staking and
+ * restaking, stablecoins and reserve currencies, RWA wrappers, chains, privacy and payments rails,
+ * launchpads, token lockers, AI-agent platforms — trades on something other than the TVL it holds, so it
+ * is set aside from the fit (but kept in the held-out scored set, so the leave-out is never free).
+ */
+const MARKET_TRACKED_CATEGORIES = new Set([
+  // credit
+  'lending',
+  'cdp',
+  'cdp manager',
+  'collateral management',
+  'collateral markets',
+  'uncollateralized lending',
+  // spot and perps venues
+  'dexs',
+  // yield and basis
+  'yield',
+  'yield aggregator',
+  'farm',
+  'leveraged farming',
+  'basis trading',
+  // derivatives
+  'derivatives',
+  'options',
+  'options vault',
+  'interest rate derivatives',
+  'synthetics',
+  'insurance',
+  // curated capital
+  'onchain capital allocator',
+  'risk curators',
+  'indexes',
+  // niche venue markets
+  'prediction market',
+  'nft marketplace',
+]);
+
+export function isMarketTracked(category: string | null): boolean {
+  return MARKET_TRACKED_CATEGORIES.has((category ?? '').toLowerCase());
+}
+
+export function peersOf(
+  snapshot: Snapshot,
+  model: ModelConstants = MODEL,
+  curatedOnly = false,
+): SnapshotProtocol[] {
   return snapshot.protocols.filter(
-    (p) => p.mcap_usd !== null && p.mcap_usd >= model.peer_min_mcap && p.tvl_usd > 0,
+    (p) =>
+      p.mcap_usd !== null &&
+      p.mcap_usd >= model.peer_min_mcap &&
+      p.tvl_usd > 0 &&
+      (!curatedOnly || isMarketTracked(p.category)),
   );
 }
 
@@ -287,22 +367,31 @@ function huberFit(xs: number[], ys: number[]): WeightedFit & { residuals: number
   return { ...fit, residuals, scale };
 }
 
-export function fitValueCurve(snapshot: Snapshot, model: ModelConstants = MODEL): ValueCurve {
-  const peers = peersOf(snapshot, model);
+interface HoldoutScore {
+  r2: number;
+  mape: number;
+}
+
+/**
+ * Five-fold held-out score, always computed on EVERY peer record (curated or not, so the two training
+ * sets are scored on identical rows). `trainOn` decides which training records enter each fold's fit.
+ */
+function holdoutScore(
+  peers: SnapshotProtocol[],
+  folds: number,
+  trainOn: (p: SnapshotProtocol) => boolean,
+): HoldoutScore {
   const xs = peers.map((p) => Math.log(p.tvl_usd));
   const ys = peers.map((p) => Math.log(p.mcap_usd!));
-  const full = huberFit(xs, ys);
-
-  // Deterministic five-fold holdout by slug hash: fit on four, predict the fifth.
-  const folds = 5;
   const pred = new Array<number>(peers.length).fill(0);
   for (let f = 0; f < folds; f++) {
     const trainX: number[] = [];
     const trainY: number[] = [];
     const test: number[] = [];
     for (let i = 0; i < peers.length; i++) {
-      if (hashSlug(peers[i]!.slug) % folds === f) test.push(i);
-      else {
+      const inFold = hashSlug(peers[i]!.slug) % folds === f;
+      if (inFold) test.push(i);
+      else if (trainOn(peers[i]!)) {
         trainX.push(xs[i]!);
         trainY.push(ys[i]!);
       }
@@ -318,18 +407,46 @@ export function fitValueCurve(snapshot: Snapshot, model: ModelConstants = MODEL)
     const err = ys[i]! - pred[i]!;
     sse += err * err;
     sst += (ys[i]! - yMean) ** 2;
-    const predicted = Math.exp(pred[i]!);
-    ape += Math.abs(predicted - peers[i]!.mcap_usd!) / peers[i]!.mcap_usd!;
+    ape += Math.abs(Math.exp(pred[i]!) - peers[i]!.mcap_usd!) / peers[i]!.mcap_usd!;
   }
-  const r2 = sst === 0 ? 0 : 1 - sse / sst;
+  return {
+    r2: sst === 0 ? 0 : 1 - sse / sst,
+    mape: (ape / peers.length) * 100,
+  };
+}
+
+export function fitValueCurve(snapshot: Snapshot, model: ModelConstants = MODEL): ValueCurve {
+  const allPeers = peersOf(snapshot, model);
+  const curated = allPeers.filter((p) => isMarketTracked(p.category));
+  const folds = 5;
+
+  // Same folds, same scored rows for both candidates; only the training set differs.
+  const globalScore = holdoutScore(allPeers, folds, () => true);
+  const curatedScore = holdoutScore(allPeers, folds, (p) => isMarketTracked(p.category));
+  const useCurated = curated.length >= 20 && curatedScore.mape < globalScore.mape;
+  const train = useCurated ? curated : allPeers;
+
+  const full = huberFit(
+    train.map((p) => Math.log(p.tvl_usd)),
+    train.map((p) => Math.log(p.mcap_usd!)),
+  );
+
+  const chosen = useCurated ? curatedScore : globalScore;
+  const other = useCurated ? globalScore : curatedScore;
   return {
     b0: full.b0,
     b1: full.b1,
     scale: full.scale,
     residuals: full.residuals,
-    n: peers.length,
-    r2: round(r2, 3),
-    mape: round((ape / peers.length) * 100, 1),
+    n: train.length,
+    n_all: allPeers.length,
+    excluded: allPeers.length - curated.length,
+    mode: useCurated ? 'curated' : 'global',
+    r2: round(chosen.r2, 3),
+    mape: round(chosen.mape, 1),
+    // The losing candidate travels with the curve so the page can state the comparison honestly.
+    r2_all: round(other.r2, 3),
+    mape_all: round(other.mape, 1),
     folds,
   };
 }
@@ -338,8 +455,25 @@ export function baseValue(tvl: number, curve: { b0: number; b1: number }): numbe
   return Math.exp(curve.b0 + curve.b1 * Math.log(Math.max(1, tvl)));
 }
 
-/** Group a DefiLlama category into one of eight buckets for the odds model. */
-function categoryGroup(category: string | null): string {
+/** The seven market-tracked groups the odds model reads, in a fixed order. */
+const MARKET_GROUPS = ['credit', 'dex', 'yield', 'deriv', 'curate', 'niche', 'infra'] as const;
+
+/** Everything the value curve calls market-tracked, folded into the group the odds model uses. */
+function marketGroup(category: string | null): string {
+  const c = (category ?? '').toLowerCase();
+  if (c === 'lending' || c === 'cdp' || c === 'cdp manager' || c === 'collateral management' || c === 'collateral markets' || c === 'uncollateralized lending') return 'credit';
+  if (c === 'dexs') return 'dex';
+  if (c === 'yield' || c === 'yield aggregator' || c === 'farm' || c === 'leveraged farming' || c === 'basis trading') return 'yield';
+  if (c === 'derivatives' || c === 'options' || c === 'options vault' || c === 'interest rate derivatives' || c === 'synthetics' || c === 'insurance') return 'deriv';
+  if (c === 'onchain capital allocator' || c === 'risk curators' || c === 'indexes') return 'curate';
+  if (c === 'prediction market' || c === 'nft marketplace') return 'niche';
+  return 'infra';
+}
+
+/** The coarser eight-way grouping of the first model, kept as the baseline to beat. */
+const SIMPLE_GROUPS = ['credit', 'dex', 'staking', 'bridge', 'yield', 'asset', 'deriv', 'chain'] as const;
+
+function simpleGroup(category: string | null): string {
   const c = (category ?? '').toLowerCase();
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'credit';
   if (c.includes('dex') || c.includes('amm')) return 'dex';
@@ -352,31 +486,56 @@ function categoryGroup(category: string | null): string {
   return 'other';
 }
 
-const GROUPS = ['credit', 'dex', 'staking', 'bridge', 'yield', 'asset', 'deriv', 'chain'];
-
 interface RawFeatures {
   logTvl: number;
   ageYears: number;
   chains: number;
-  groups: number[];
+  category: string | null;
 }
 
 function rawFeatures(p: SnapshotProtocol, asOf: string, model: ModelConstants): RawFeatures {
   const age = ageDays(asOf, p.listed_at);
   const years = age === null ? model.unknown_age_days / 365 : age / 365;
-  const g = categoryGroup(p.category);
   return {
     logTvl: Math.log(Math.max(1, p.tvl_usd)),
     ageYears: Math.min(8, Math.max(0, years)),
     chains: Math.min(8, p.chains.length),
-    groups: GROUPS.map((name) => (name === g ? 1 : 0)),
+    category: p.category,
   };
 }
 
-function featureVector(p: SnapshotProtocol, asOf: string, model: ModelConstants, mu: number[], sd: number[]): number[] {
-  const raw = rawFeatures(p, asOf, model);
+const NUMERIC_DIM = 3;
+
+/** The group one-hots for a variant, in fixed order. */
+function groupOnehots(category: string | null, variant: 'market-groups' | 'simple-groups'): number[] {
+  if (variant === 'market-groups') {
+    const g = marketGroup(category);
+    return MARKET_GROUPS.map((name) => (name === g ? 1 : 0));
+  }
+  const g = simpleGroup(category);
+  return SIMPLE_GROUPS.map((name) => (name === g ? 1 : 0));
+}
+
+function modelVector(
+  raw: RawFeatures,
+  mu: number[],
+  sd: number[],
+  variant: 'market-groups' | 'simple-groups',
+): number[] {
   const z = (v: number, i: number): number => (v - mu[i]!) / (sd[i]! || 1);
-  return [1, z(raw.logTvl, 0), z(raw.ageYears, 1), z(raw.chains, 2), ...raw.groups];
+  return [1, z(raw.logTvl, 0), z(raw.ageYears, 1), z(raw.chains, 2), ...groupOnehots(raw.category, variant)];
+}
+
+function standardize(obs: RawFeatures[]): { mu: number[]; sd: number[] } {
+  const mu: number[] = [];
+  const sd: number[] = [];
+  for (let k = 0; k < NUMERIC_DIM; k++) {
+    const vals = obs.map((o) => [o.logTvl, o.ageYears, o.chains][k]!);
+    const m = mean(vals);
+    mu.push(m);
+    sd.push(Math.sqrt(mean(vals.map((v) => (v - m) ** 2))) || 1);
+  }
+  return { mu, sd };
 }
 
 function sigmoid(z: number): number {
@@ -434,67 +593,74 @@ function aucScore(scores: number[], labels: number[]): number {
   return (sumPos - (pos * (pos + 1)) / 2) / (pos * neg);
 }
 
-export function fitOdds(snapshot: Snapshot, model: ModelConstants = MODEL): OddsModel {
-  const protocols = snapshot.protocols;
-  const labels = protocols.map((p) => (p.mcap_usd !== null ? 1 : 0));
-  const observables = protocols.map((p) => rawFeatures(p, snapshot.as_of, model));
-
-  const triple = (o: RawFeatures): number[] => [o.logTvl, o.ageYears, o.chains];
-  const standardizer = (indices: number[]): { mu: number[]; sd: number[] } => {
-    const mu: number[] = [];
-    const sd: number[] = [];
-    for (let k = 0; k < 3; k++) {
-      const vals = indices.map((i) => triple(observables[i]!)[k]!);
-      const m = mean(vals);
-      mu.push(m);
-      sd.push(Math.sqrt(mean(vals.map((v) => (v - m) ** 2))) || 1);
-    }
-    return { mu, sd };
-  };
-  const vector = (o: RawFeatures, st: { mu: number[]; sd: number[] }): number[] => [
-    1,
-    (o.logTvl - st.mu[0]!) / st.sd[0]!,
-    (o.ageYears - st.mu[1]!) / st.sd[1]!,
-    (o.chains - st.mu[2]!) / st.sd[2]!,
-    ...o.groups,
-  ];
-
-  // Five-fold held-out odds: standardise on the training fold only, then pool the out-of-fold scores.
-  const folds = 5;
+/** Five-fold held-out odds for one feature variant; standardise on the training fold only. */
+function holdoutOdds(
+  protocols: SnapshotProtocol[],
+  labels: number[],
+  obs: RawFeatures[],
+  variant: 'market-groups' | 'simple-groups',
+  folds: number,
+): { auc: number; brier: number } {
   const held = new Array<number>(protocols.length).fill(0);
   const all = protocols.map((_, i) => i);
   for (let f = 0; f < folds; f++) {
     const trainIdx = all.filter((i) => hashSlug(protocols[i]!.slug) % folds !== f);
     const test = all.filter((i) => hashSlug(protocols[i]!.slug) % folds === f);
-    const st = standardizer(trainIdx);
+    const st = standardize(trainIdx.map((i) => obs[i]!));
     const w = trainLogistic(
-      trainIdx.map((i) => vector(observables[i]!, st)),
+      trainIdx.map((i) => modelVector(obs[i]!, st.mu, st.sd, variant)),
       trainIdx.map((i) => labels[i]!),
     );
     for (const i of test) {
-      const x = vector(observables[i]!, st);
+      const x = modelVector(obs[i]!, st.mu, st.sd, variant);
       let z = 0;
       for (let j = 0; j < w.length; j++) z += w[j]! * x[j]!;
       held[i] = sigmoid(z);
     }
   }
-  const brier = mean(held.map((p, i) => (p - labels[i]!) ** 2));
-  const auc = aucScore(held, labels);
-  const st = standardizer(all);
+  return {
+    auc: aucScore(held, labels),
+    brier: mean(held.map((p, i) => (p - labels[i]!) ** 2)),
+  };
+}
+
+export function fitOdds(snapshot: Snapshot, model: ModelConstants = MODEL): OddsModel {
+  const protocols = snapshot.protocols;
+  const labels = protocols.map((p) => (p.mcap_usd !== null ? 1 : 0));
+  const obs = protocols.map((p) => rawFeatures(p, snapshot.as_of, model));
+  const folds = 5;
+
+  // Two candidates, identical folds: the market-tracked seven-group score and the coarser eight-group
+  // score of the first model. Held-out AUC decides; Brier breaks a tie.
+  const market = holdoutOdds(protocols, labels, obs, 'market-groups', folds);
+  const simple = holdoutOdds(protocols, labels, obs, 'simple-groups', folds);
+  const useMarket =
+    market.auc > simple.auc || (market.auc === simple.auc && market.brier <= simple.brier);
+  const variant: 'market-groups' | 'simple-groups' = useMarket ? 'market-groups' : 'simple-groups';
+
+  const st = standardize(obs);
+  const w = trainLogistic(
+    protocols.map((_, i) => modelVector(obs[i]!, st.mu, st.sd, variant)),
+    labels,
+  );
 
   return {
     mu: st.mu,
     sd: st.sd,
-    w: trainLogistic(all.map((i) => vector(observables[i]!, st)), labels),
-    auc: round(auc, 3),
-    brier: round(brier, 4),
+    w,
+    auc: round(useMarket ? market.auc : simple.auc, 3),
+    brier: round(useMarket ? market.brier : simple.brier, 4),
+    auc_base: round(simple.auc, 3),
+    brier_base: round(simple.brier, 4),
+    variant,
     n: protocols.length,
     positives: labels.reduce((a, b) => a + b, 0),
+    features: w.length,
   };
 }
 
 export function tokenOdds(p: SnapshotProtocol, asOf: string, model: ModelConstants, odds: OddsModel): number {
-  const x = featureVector(p, asOf, model, odds.mu, odds.sd);
+  const x = modelVector(rawFeatures(p, asOf, model), odds.mu, odds.sd, odds.variant);
   let z = 0;
   for (let j = 0; j < x.length; j++) z += odds.w[j]! * x[j]!;
   return round(sigmoid(z), 3);
@@ -708,8 +874,29 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION,
     model,
-    curve: { b0: round(curve.b0, 4), b1: round(curve.b1, 4), n: curve.n, r2: curve.r2, mape: curve.mape, folds: curve.folds },
-    odds: { auc: odds.auc, brier: odds.brier, n: odds.n, positives: odds.positives },
+    curve: {
+      b0: round(curve.b0, 4),
+      b1: round(curve.b1, 4),
+      n: curve.n,
+      n_all: curve.n_all,
+      excluded: curve.excluded,
+      mode: curve.mode,
+      r2: curve.r2,
+      mape: curve.mape,
+      r2_all: curve.r2_all,
+      mape_all: curve.mape_all,
+      folds: curve.folds,
+    },
+    odds: {
+      auc: odds.auc,
+      brier: odds.brier,
+      auc_base: odds.auc_base,
+      brier_base: odds.brier_base,
+      variant: odds.variant,
+      features: odds.features,
+      n: odds.n,
+      positives: odds.positives,
+    },
     counts: { protocols: snapshot.protocols.length, watchlist: snapshot.watchlist.length, board: board.length, early, live: live.length, peers: curve.n },
     rows: board,
     live,

@@ -57,17 +57,29 @@
     document.getElementById('modelver').textContent = R.model_version;
     const stats = [
       ['Held-out R²', R.curve.r2.toFixed(2), 'log value, 5 folds'],
-      ['Held-out MAPE', `${Math.round(R.curve.mape)}%`, 'dollars, out of fold'],
-      ['Odds AUC', R.odds.auc.toFixed(2), 'held-out fold'],
+      ['Held-out MAPE', `${Math.round(R.curve.mape)}%`, `all ${R.curve.n_all} held out`],
+      ['Peers', `${R.curve.n} / ${R.curve.n_all}`, 'market-tracked'],
+      ['Odds AUC', R.odds.auc.toFixed(2), `coarse: ${R.odds.auc_base.toFixed(2)}`],
       ['Brier', R.odds.brier.toFixed(3), 'held-out, 19% base'],
       ['Watchlist', `${R.counts.watchlist}/${R.counts.watchlist}`, `${R.counts.early} early rows`],
-      ['Peers', String(R.curve.n), 'tokens ≥ $1M'],
     ];
     document.getElementById('evidence').innerHTML = stats
       .map(([k, v, sub]) => `<div class="stat"><span class="k">${k}</span><span class="v">${v}<em>${sub}</em></span></div>`)
       .join('');
-    document.getElementById('f-peers').textContent = String(R.curve.n);
-    document.getElementById('f-source').textContent = `Snapshot: ${R.source} — as of ${R.as_of}. ${R.counts.protocols} protocols at or above $5M of TVL; the floor is ${money.format(R.floor_usd)}.`;
+    // The method footer quotes the same numbers the data carries; nothing there is hand-typed.
+    const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+    set('f-peers', String(R.curve.n));
+    set('f-excluded', String(R.curve.excluded));
+    set('f-peers-all', String(R.curve.n_all));
+    set('m-r2', R.curve.r2.toFixed(2));
+    set('m-mape', `${Math.round(R.curve.mape)}%`);
+    set('m-r2-all', R.curve.r2_all.toFixed(2));
+    set('m-mape-all', `${Math.round(R.curve.mape_all)}%`);
+    set('m-auc', R.odds.auc.toFixed(2));
+    set('m-brier', R.odds.brier.toFixed(3));
+    set('m-auc-base', R.odds.auc_base.toFixed(2));
+    set('m-brier-base', R.odds.brier_base.toFixed(3));
+    set('f-source', `Snapshot: ${R.source} — as of ${R.as_of}. ${R.counts.protocols} protocols at or above $5M of TVL; the floor is ${money.format(R.floor_usd)}.`);
   }
 
   // ---------------------------------------------------------------- board
@@ -364,7 +376,7 @@
           <div class="card">
             <h2>The value, in three factors</h2>
             <div class="break">
-              <div class="row"><div class="lab">Peer curve at ${moneyShort(r.tvl_usd)} of TVL<small>log mcap = ${R.curve.b0} + ${R.curve.b1} × log TVL, Huber fit on ${R.curve.n} peers</small></div><div class="fig">${moneyShort(r.base_value_usd)}</div></div>
+              <div class="row"><div class="lab">Peer curve at ${moneyShort(r.tvl_usd)} of TVL<small>log mcap = ${R.curve.b0} + ${R.curve.b1} × log TVL, Huber fit on ${R.curve.n} market-tracked peers</small></div><div class="fig">${moneyShort(r.base_value_usd)}</div></div>
               <div class="row"><div class="lab">× Growth<small>${growthNote}, clamped to −50%/+100%</small></div><div class="fig">×${r.growth_multiplier.toFixed(2)}</div></div>
               <div class="row"><div class="lab">× Maturity<small>${ageNote}</small></div><div class="fig">×${r.maturity_multiplier.toFixed(2)}</div></div>
               <div class="row total"><div class="lab">Implied value<small>whole dollars, this ledger's claim</small></div><div class="fig">${moneyShort(r.implied_value_usd)}</div></div>
@@ -376,7 +388,7 @@
             <div class="note">Two hundred seeded draws resample the peer residuals of the curve and re-rank every row. The band is the middle 80% of this row's rank; its width is the fit's honest uncertainty, not a trading range.</div>
             <div class="gauge" aria-label="Token odds ${(r.token_odds * 100).toFixed(1)} percent"><i style="width:${(r.token_odds * 100).toFixed(1)}%"></i><u style="left:${(r.token_odds * 100).toFixed(1)}%"></u></div>
             <div class="oddsline"><b>${(r.token_odds * 100).toFixed(1)}%</b><span>chance a token is already recorded · held-out AUC ${R.odds.auc.toFixed(2)}, Brier ${R.odds.brier.toFixed(3)}</span></div>
-            <div class="note">The odds model reads only log TVL, age, chain count and category group. In this snapshot token status is nearly size-neutral, so the score stays close to the ${(R.odds.positives / R.odds.n * 100).toFixed(0)}% base rate; it is a calibration aid, never a reason on its own.</div>
+            <div class="note">The odds model reads only log TVL, age, chain count and seven market-tracked category groups. In this snapshot token status is nearly size-neutral, so the score stays close to the ${(R.odds.positives / R.odds.n * 100).toFixed(0)}% base rate; it is a calibration aid, never a reason on its own.</div>
           </div>
         </div>
         <div class="plan">
@@ -389,7 +401,7 @@
           <tbody>${peersList
             .map((c) => `<tr><td>${esc(c.name)} <span class="sl">${esc(c.slug)}</span></td><td>${catText(c.category)}</td><td class="r">${moneyShort(c.tvl_usd)}</td><td class="r">${moneyShort(c.mcap_usd)}</td><td class="r ratio">${(c.mcap_usd / Math.max(1, c.tvl_usd)).toFixed(2)}×</td><td class="r">${c.change_7d === null ? '—' : `${c.change_7d >= 0 ? '+' : ''}${c.change_7d.toFixed(1)}%`}</td></tr>`)
             .join('')}</tbody></table>
-          <p class="note">Closest by TVL, with a same-category preference. Their market cap over TVL is the market's own multiple; the curve above is the fit of that multiple across ${R.curve.n} trading protocols. A ratio far from the peers is a question, not a promise.</p>
+          <p class="note">Closest by TVL, with a same-category preference. Their market cap over TVL is the market's own multiple; the curve above is the fit of that multiple across ${R.curve.n} market-tracked trading protocols. A ratio far from the peers is a question, not a promise.</p>
         </div>
       </div>`;
   }
