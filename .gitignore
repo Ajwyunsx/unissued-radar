@@ -1,0 +1,7 @@
+out/
+out2/
+shots/
+node_modules/
+.DS_Store
+snapshot.json
+BUILD-BRIEF.md
