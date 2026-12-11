@@ -29,11 +29,12 @@
 //   maturity = 0.70 + 0.45 * (1 - exp(-age_days / 600))       (unknown age: neutral 1.00)
 //   implied  = round(base * growth * maturity)
 //
-// TOKEN ODDS
-// A small logistic score on (log TVL, age, chain count, seven market-tracked category groups) predicts
-// whether a protocol records a token; it is fit on all 758 protocols and validated on a held-out fold
-// (AUC and Brier). The coarser group set of the first model is refit alongside it and the better
-// held-out AUC wins, so the page's odds are never the weaker of the two.
+// WHAT EACH ROW CARRIES
+// No model of token status is claimed. A v1.2 GBM scored 0.729 on this snapshot only because 731 of
+// the 758 slugs were also in its training fetch; exclude those slugs and the honest out-of-sample
+// score is 0.526, which is chance. So the board prices the record, not the future: every row states
+// the TVL rank among the 758 protocols, and the rows that carry a market cap are shown apart and
+// never ranked.
 //
 // RANK RANGES
 // 200 seeded bootstrap draws (mulberry32, seed 20261210) resample the peer residuals of the value
@@ -63,6 +64,7 @@ export interface Snapshot {
   protocols: SnapshotProtocol[];
   watchlist: string[];
 }
+
 
 export interface ModelConstants {
   growth_weight: number;
@@ -96,7 +98,7 @@ export const MODEL: ModelConstants = {
   value_ceiling: 100_000_000_000_000,
 };
 
-export const MODEL_VERSION = 'unissued-1.1';
+export const MODEL_VERSION = 'unissued-1.2b';
 export const BOARD_ROWS = 198;
 export const EARLY_ROWS = 158;
 export const LIVE_ROWS = 12;
@@ -114,21 +116,8 @@ export interface ValueCurve {
   mape: number;
   r2_all: number;
   mape_all: number;
+  median_miss: number;
   folds: number;
-}
-
-export interface OddsModel {
-  mu: number[];
-  sd: number[];
-  w: number[];
-  auc: number;
-  brier: number;
-  auc_base: number;
-  brier_base: number;
-  variant: 'market-groups' | 'simple-groups';
-  n: number;
-  positives: number;
-  features: number;
 }
 
 export interface BoardRow {
@@ -147,7 +136,7 @@ export interface BoardRow {
   base_value_usd: number;
   growth_multiplier: number;
   maturity_multiplier: number;
-  token_odds: number;
+  tvl_rank: number;
   p10_rank: number;
   p90_rank: number;
   watchlist: boolean;
@@ -182,9 +171,9 @@ export interface RadarData {
     mape: number;
     r2_all: number;
     mape_all: number;
+    median_miss: number;
     folds: number;
   };
-  odds: { auc: number; brier: number; auc_base: number; brier_base: number; variant: string; features: number; n: number; positives: number };
   counts: { protocols: number; watchlist: number; board: number; early: number; live: number; peers: number };
   rows: BoardRow[];
   live: LiveRow[];
@@ -370,6 +359,7 @@ function huberFit(xs: number[], ys: number[]): WeightedFit & { residuals: number
 interface HoldoutScore {
   r2: number;
   mape: number;
+  median_miss: number;
 }
 
 /**
@@ -403,15 +393,20 @@ function holdoutScore(
   let sse = 0;
   let sst = 0;
   let ape = 0;
+  const misses: number[] = [];
   for (let i = 0; i < peers.length; i++) {
     const err = ys[i]! - pred[i]!;
     sse += err * err;
     sst += (ys[i]! - yMean) ** 2;
-    ape += Math.abs(Math.exp(pred[i]!) - peers[i]!.mcap_usd!) / peers[i]!.mcap_usd!;
+    const ratio = Math.exp(pred[i]!) / peers[i]!.mcap_usd!;
+    ape += Math.abs(ratio - 1);
+    // The multiplicative miss: how far the prediction is off, up or down (2.4 means x2.4 either way).
+    misses.push(Math.max(ratio, 1 / ratio));
   }
   return {
     r2: sst === 0 ? 0 : 1 - sse / sst,
     mape: (ape / peers.length) * 100,
+    median_miss: median(misses),
   };
 }
 
@@ -447,6 +442,7 @@ export function fitValueCurve(snapshot: Snapshot, model: ModelConstants = MODEL)
     // The losing candidate travels with the curve so the page can state the comparison honestly.
     r2_all: round(other.r2, 3),
     mape_all: round(other.mape, 1),
+    median_miss: round(chosen.median_miss, 2),
     folds,
   };
 }
@@ -455,215 +451,17 @@ export function baseValue(tvl: number, curve: { b0: number; b1: number }): numbe
   return Math.exp(curve.b0 + curve.b1 * Math.log(Math.max(1, tvl)));
 }
 
-/** The seven market-tracked groups the odds model reads, in a fixed order. */
-const MARKET_GROUPS = ['credit', 'dex', 'yield', 'deriv', 'curate', 'niche', 'infra'] as const;
-
-/** Everything the value curve calls market-tracked, folded into the group the odds model uses. */
-function marketGroup(category: string | null): string {
-  const c = (category ?? '').toLowerCase();
-  if (c === 'lending' || c === 'cdp' || c === 'cdp manager' || c === 'collateral management' || c === 'collateral markets' || c === 'uncollateralized lending') return 'credit';
-  if (c === 'dexs') return 'dex';
-  if (c === 'yield' || c === 'yield aggregator' || c === 'farm' || c === 'leveraged farming' || c === 'basis trading') return 'yield';
-  if (c === 'derivatives' || c === 'options' || c === 'options vault' || c === 'interest rate derivatives' || c === 'synthetics' || c === 'insurance') return 'deriv';
-  if (c === 'onchain capital allocator' || c === 'risk curators' || c === 'indexes') return 'curate';
-  if (c === 'prediction market' || c === 'nft marketplace') return 'niche';
-  return 'infra';
-}
-
-/** The coarser eight-way grouping of the first model, kept as the baseline to beat. */
-const SIMPLE_GROUPS = ['credit', 'dex', 'staking', 'bridge', 'yield', 'asset', 'deriv', 'chain'] as const;
-
-function simpleGroup(category: string | null): string {
-  const c = (category ?? '').toLowerCase();
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'credit';
-  if (c.includes('dex') || c.includes('amm')) return 'dex';
-  if (c.includes('staking') || c.includes('restak')) return 'staking';
-  if (c.includes('bridge')) return 'bridge';
-  if (c.includes('yield') || c.includes('farm') || c.includes('basis')) return 'yield';
-  if (c.includes('rwa') || c.includes('allocator') || c.includes('curator') || c.includes('index')) return 'asset';
-  if (c.includes('derivative') || c.includes('perpetual') || c.includes('option')) return 'deriv';
-  if (c === 'chain') return 'chain';
-  return 'other';
-}
-
-interface RawFeatures {
-  logTvl: number;
-  ageYears: number;
-  chains: number;
-  category: string | null;
-}
-
-function rawFeatures(p: SnapshotProtocol, asOf: string, model: ModelConstants): RawFeatures {
-  const age = ageDays(asOf, p.listed_at);
-  const years = age === null ? model.unknown_age_days / 365 : age / 365;
-  return {
-    logTvl: Math.log(Math.max(1, p.tvl_usd)),
-    ageYears: Math.min(8, Math.max(0, years)),
-    chains: Math.min(8, p.chains.length),
-    category: p.category,
-  };
-}
-
-const NUMERIC_DIM = 3;
-
-/** The group one-hots for a variant, in fixed order. */
-function groupOnehots(category: string | null, variant: 'market-groups' | 'simple-groups'): number[] {
-  if (variant === 'market-groups') {
-    const g = marketGroup(category);
-    return MARKET_GROUPS.map((name) => (name === g ? 1 : 0));
-  }
-  const g = simpleGroup(category);
-  return SIMPLE_GROUPS.map((name) => (name === g ? 1 : 0));
-}
-
-function modelVector(
-  raw: RawFeatures,
-  mu: number[],
-  sd: number[],
-  variant: 'market-groups' | 'simple-groups',
-): number[] {
-  const z = (v: number, i: number): number => (v - mu[i]!) / (sd[i]! || 1);
-  return [1, z(raw.logTvl, 0), z(raw.ageYears, 1), z(raw.chains, 2), ...groupOnehots(raw.category, variant)];
-}
-
-function standardize(obs: RawFeatures[]): { mu: number[]; sd: number[] } {
-  const mu: number[] = [];
-  const sd: number[] = [];
-  for (let k = 0; k < NUMERIC_DIM; k++) {
-    const vals = obs.map((o) => [o.logTvl, o.ageYears, o.chains][k]!);
-    const m = mean(vals);
-    mu.push(m);
-    sd.push(Math.sqrt(mean(vals.map((v) => (v - m) ** 2))) || 1);
-  }
-  return { mu, sd };
-}
-
-function sigmoid(z: number): number {
-  if (z >= 40) return 1;
-  if (z <= -40) return 0;
-  return 1 / (1 + Math.exp(-z));
-}
-
-function trainLogistic(rows: number[][], labels: number[]): number[] {
-  const dim = rows[0]!.length;
-  const w = new Array<number>(dim).fill(0);
-  const n = rows.length;
-  const lr = 0.6;
-  const l2 = 0.002;
-  for (let iter = 0; iter < 900; iter++) {
-    const grad = new Array<number>(dim).fill(0);
-    for (let i = 0; i < n; i++) {
-      const x = rows[i]!;
-      let z = 0;
-      for (let j = 0; j < dim; j++) z += w[j]! * x[j]!;
-      const diff = sigmoid(z) - labels[i]!;
-      for (let j = 0; j < dim; j++) grad[j] = grad[j]! + diff * x[j]!;
-    }
-    for (let j = 0; j < dim; j++) {
-      const penalty = j === 0 ? 0 : l2 * w[j]!;
-      w[j] = w[j]! - (lr * (grad[j]! / n + penalty));
-    }
-  }
-  return w;
-}
-
-/** AUC with average ranks for ties. */
-function aucScore(scores: number[], labels: number[]): number {
-  const order = scores.map((s, i) => ({ s, y: labels[i]!, i })).sort((a, b) => a.s - b.s || a.i - b.i);
-  let rank = 1;
-  const ranks = new Array<number>(order.length).fill(0);
-  for (let i = 0; i < order.length; ) {
-    let j = i;
-    while (j + 1 < order.length && order[j + 1]!.s === order[i]!.s) j++;
-    const avg = (rank + (rank + (j - i))) / 2;
-    for (let k = i; k <= j; k++) ranks[order[k]!.i] = avg;
-    rank += j - i + 1;
-    i = j + 1;
-  }
-  let pos = 0;
-  let neg = 0;
-  let sumPos = 0;
-  for (let i = 0; i < labels.length; i++) {
-    if (labels[i] === 1) {
-      pos++;
-      sumPos += ranks[i]!;
-    } else neg++;
-  }
-  if (pos === 0 || neg === 0) return 0.5;
-  return (sumPos - (pos * (pos + 1)) / 2) / (pos * neg);
-}
-
-/** Five-fold held-out odds for one feature variant; standardise on the training fold only. */
-function holdoutOdds(
-  protocols: SnapshotProtocol[],
-  labels: number[],
-  obs: RawFeatures[],
-  variant: 'market-groups' | 'simple-groups',
-  folds: number,
-): { auc: number; brier: number } {
-  const held = new Array<number>(protocols.length).fill(0);
-  const all = protocols.map((_, i) => i);
-  for (let f = 0; f < folds; f++) {
-    const trainIdx = all.filter((i) => hashSlug(protocols[i]!.slug) % folds !== f);
-    const test = all.filter((i) => hashSlug(protocols[i]!.slug) % folds === f);
-    const st = standardize(trainIdx.map((i) => obs[i]!));
-    const w = trainLogistic(
-      trainIdx.map((i) => modelVector(obs[i]!, st.mu, st.sd, variant)),
-      trainIdx.map((i) => labels[i]!),
-    );
-    for (const i of test) {
-      const x = modelVector(obs[i]!, st.mu, st.sd, variant);
-      let z = 0;
-      for (let j = 0; j < w.length; j++) z += w[j]! * x[j]!;
-      held[i] = sigmoid(z);
-    }
-  }
-  return {
-    auc: aucScore(held, labels),
-    brier: mean(held.map((p, i) => (p - labels[i]!) ** 2)),
-  };
-}
-
-export function fitOdds(snapshot: Snapshot, model: ModelConstants = MODEL): OddsModel {
-  const protocols = snapshot.protocols;
-  const labels = protocols.map((p) => (p.mcap_usd !== null ? 1 : 0));
-  const obs = protocols.map((p) => rawFeatures(p, snapshot.as_of, model));
-  const folds = 5;
-
-  // Two candidates, identical folds: the market-tracked seven-group score and the coarser eight-group
-  // score of the first model. Held-out AUC decides; Brier breaks a tie.
-  const market = holdoutOdds(protocols, labels, obs, 'market-groups', folds);
-  const simple = holdoutOdds(protocols, labels, obs, 'simple-groups', folds);
-  const useMarket =
-    market.auc > simple.auc || (market.auc === simple.auc && market.brier <= simple.brier);
-  const variant: 'market-groups' | 'simple-groups' = useMarket ? 'market-groups' : 'simple-groups';
-
-  const st = standardize(obs);
-  const w = trainLogistic(
-    protocols.map((_, i) => modelVector(obs[i]!, st.mu, st.sd, variant)),
-    labels,
+/**
+ * TVL rank among every protocol in the snapshot (1 = largest, ties broken by slug). A plain sort, so
+ * the number is a fact about the record rather than a model output.
+ */
+export function tvlRanks(protocols: SnapshotProtocol[]): Map<string, number> {
+  const order = [...protocols].sort(
+    (a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0),
   );
-
-  return {
-    mu: st.mu,
-    sd: st.sd,
-    w,
-    auc: round(useMarket ? market.auc : simple.auc, 3),
-    brier: round(useMarket ? market.brier : simple.brier, 4),
-    auc_base: round(simple.auc, 3),
-    brier_base: round(simple.brier, 4),
-    variant,
-    n: protocols.length,
-    positives: labels.reduce((a, b) => a + b, 0),
-    features: w.length,
-  };
-}
-
-export function tokenOdds(p: SnapshotProtocol, asOf: string, model: ModelConstants, odds: OddsModel): number {
-  const x = modelVector(rawFeatures(p, asOf, model), odds.mu, odds.sd, odds.variant);
-  let z = 0;
-  for (let j = 0; j < x.length; j++) z += odds.w[j]! * x[j]!;
-  return round(sigmoid(z), 3);
+  const out = new Map<string, number>();
+  order.forEach((p, i) => out.set(p.slug, i + 1));
+  return out;
 }
 
 function growthMultiplier(change7d: number | null, model: ModelConstants): number {
@@ -684,7 +482,7 @@ function percentile(sorted: number[], q: number): number {
   return sorted[idx]!;
 }
 
-export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, valueCurve?: ValueCurve, oddsModel?: OddsModel): BoardRow[] {
+export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, valueCurve?: ValueCurve): BoardRow[] {
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
   for (const slug of snapshot.watchlist) {
@@ -698,7 +496,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, va
   for (const p of early) chosen.set(p.slug, p);
 
   const curve = valueCurve ?? fitValueCurve(snapshot, model);
-  const odds = oddsModel ?? fitOdds(snapshot, model);
+  const tvlRank = tvlRanks(snapshot.protocols);
 
   interface Scored {
     p: SnapshotProtocol;
@@ -707,7 +505,6 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, va
     maturity: number;
     implied: number;
     age: number | null;
-    odds: number;
   }
   const scored: Scored[] = [...chosen.values()].map((p) => {
     const age = ageDays(snapshot.as_of, p.listed_at);
@@ -715,7 +512,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, va
     const growth = growthMultiplier(p.change_7d, model);
     const maturity = maturityMultiplier(age, model);
     const implied = Math.min(model.value_ceiling, Math.max(1, Math.round(base * growth * maturity)));
-    return { p, base, growth, maturity, implied, age, odds: tokenOdds(p, snapshot.as_of, model, odds) };
+    return { p, base, growth, maturity, implied, age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
 
@@ -761,7 +558,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, va
     base_value_usd: Math.round(s.base),
     growth_multiplier: round(s.growth, 3),
     maturity_multiplier: round(s.maturity, 3),
-    token_odds: s.odds,
+    tvl_rank: tvlRank.get(s.p.slug) ?? 0,
     p10_rank: Math.min(p10[i]!, i + 1),
     p90_rank: Math.max(p90[i]!, i + 1),
     watchlist: snapshot.watchlist.includes(s.p.slug),
@@ -864,8 +661,7 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const curve = fitValueCurve(snapshot, model);
-  const odds = fitOdds(snapshot, model);
-  const board = buildBoard(snapshot, model, curve, odds);
+  const board = buildBoard(snapshot, model, curve);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !r.watchlist).length;
   const radar: RadarData = {
@@ -885,17 +681,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       mape: curve.mape,
       r2_all: curve.r2_all,
       mape_all: curve.mape_all,
+      median_miss: curve.median_miss,
       folds: curve.folds,
-    },
-    odds: {
-      auc: odds.auc,
-      brier: odds.brier,
-      auc_base: odds.auc_base,
-      brier_base: odds.brier_base,
-      variant: odds.variant,
-      features: odds.features,
-      n: odds.n,
-      positives: odds.positives,
     },
     counts: { protocols: snapshot.protocols.length, watchlist: snapshot.watchlist.length, board: board.length, early, live: live.length, peers: curve.n },
     rows: board,

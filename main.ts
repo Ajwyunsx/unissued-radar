@@ -90,6 +90,6 @@ writeFileSync(
 
 process.stdout.write(
   `unissued: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows ranked (${radar.counts.early} early, ${radar.counts.live} already trading)\n` +
-    `unissued: fit ${radar.curve.n} peers, held-out R2 ${radar.curve.r2}, MAPE ${radar.curve.mape}%, odds AUC ${radar.odds.auc}, Brier ${radar.odds.brier}\n` +
+    `unissued: fit ${radar.curve.n} peers, held-out R2 ${radar.curve.r2}, MAPE ${radar.curve.mape}%, median miss x${radar.curve.median_miss}\n` +
     `unissued: wrote board.json, data.js, dashboard/ (${dash.length} files), screenshots/ (${shots.length} images) and dossier.json to ${out}\n`,
 );

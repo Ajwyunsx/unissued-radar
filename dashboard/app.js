@@ -36,6 +36,7 @@
     return `${days}d`;
   }
   function catText(c) { return c === null || c === undefined || c === '' ? '—' : esc(c); }
+  function verdictShort(v) { return v.replace(' per $100k at a ', ' / $100k · '); }
   function chainText(chains) {
     if (!chains || chains.length === 0) return '—';
     const more = chains.length > 1 ? ` +${chains.length - 1}` : '';
@@ -56,16 +57,16 @@
     document.getElementById('asof').textContent = R.as_of;
     document.getElementById('modelver').textContent = R.model_version;
     const stats = [
-      ['Held-out R²', R.curve.r2.toFixed(2), 'log value, 5 folds'],
-      ['Held-out MAPE', `${Math.round(R.curve.mape)}%`, `all ${R.curve.n_all} held out`],
-      ['Peers', `${R.curve.n} / ${R.curve.n_all}`, 'market-tracked'],
-      ['Odds AUC', R.odds.auc.toFixed(2), `coarse: ${R.odds.auc_base.toFixed(2)}`],
-      ['Brier', R.odds.brier.toFixed(3), 'held-out, 19% base'],
-      ['Watchlist', `${R.counts.watchlist}/${R.counts.watchlist}`, `${R.counts.early} early rows`],
+      ['Value miss', `×${R.curve.median_miss.toFixed(1)}`, 'held-out median'],
+      ['Held-out R²', R.curve.r2.toFixed(2), `${R.curve.n} peers, 5 folds`],
+      ['Held-out MAPE', `${Math.round(R.curve.mape)}%`, 'every peer scored'],
+      ['Pre-token rows', String(R.counts.board), `${R.counts.watchlist} watchlist + ${R.counts.early} early`],
+      ['Market-capped', String(R.counts.live), `of ${R.counts.protocols}, never ranked`],
+      ['Watchlist', `${R.counts.watchlist}/${R.counts.watchlist}`, 'every slug covered'],
     ];
-    document.getElementById('evidence').innerHTML = stats
-      .map(([k, v, sub]) => `<div class="stat"><span class="k">${k}</span><span class="v">${v}<em>${sub}</em></span></div>`)
-      .join('');
+    document.getElementById('evidence').innerHTML =
+      `<p class="ev-lead"><b>Value</b> — Huber size curve on ${R.curve.n} market-tracked peers, scored on ${R.curve.folds} deterministic folds: held-out R² ${R.curve.r2.toFixed(2)}, median miss ×${R.curve.median_miss.toFixed(1)}.<br><b>Record</b> — ${R.counts.live} of ${R.counts.protocols} protocols carry a market cap; they are listed apart and never ranked.<br><b>No odds column</b> — a boosted-tree test for token status lands at chance out of sample, so this board prices the record, not a future issue.</p>` +
+      stats.map(([k, v, sub]) => `<div class="stat"><span class="k">${k}</span><span class="v">${v}<em>${sub}</em></span></div>`).join('');
     // The method footer quotes the same numbers the data carries; nothing there is hand-typed.
     const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
     set('f-peers', String(R.curve.n));
@@ -75,10 +76,10 @@
     set('m-mape', `${Math.round(R.curve.mape)}%`);
     set('m-r2-all', R.curve.r2_all.toFixed(2));
     set('m-mape-all', `${Math.round(R.curve.mape_all)}%`);
-    set('m-auc', R.odds.auc.toFixed(2));
-    set('m-brier', R.odds.brier.toFixed(3));
-    set('m-auc-base', R.odds.auc_base.toFixed(2));
-    set('m-brier-base', R.odds.brier_base.toFixed(3));
+    set('m-miss', R.curve.median_miss.toFixed(1));
+    set('m-proto', String(R.counts.protocols));
+    set('m-live', String(R.counts.live));
+    set('m-board', String(R.counts.board));
     set('f-source', `Snapshot: ${R.source} — as of ${R.as_of}. ${R.counts.protocols} protocols at or above $5M of TVL; the floor is ${money.format(R.floor_usd)}.`);
   }
 
@@ -97,7 +98,7 @@
     ['tvl', 'TVL'],
     ['growth', '7d change'],
     ['age', 'Age'],
-    ['odds', 'Token odds'],
+    ['tvlrank', 'TVL rank'],
     ['name', 'Name'],
   ];
 
@@ -119,7 +120,7 @@
       if (state.sort === 'tvl') return b.tvl_usd - a.tvl_usd || a.rank - b.rank;
       if (state.sort === 'growth') return (b.change_7d ?? -1e9) - (a.change_7d ?? -1e9) || a.rank - b.rank;
       if (state.sort === 'age') return (b.age_days ?? -1) - (a.age_days ?? -1) || a.rank - b.rank;
-      if (state.sort === 'odds') return b.token_odds - a.token_odds || a.rank - b.rank;
+      if (state.sort === 'tvlrank') return a.tvl_rank - b.tvl_rank || a.rank - b.rank;
       if (state.sort === 'name') return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
       return a.rank - b.rank;
     });
@@ -173,7 +174,7 @@
     ['growth', '7d', 'c-d7'],
     ['age', 'Age', 'c-age'],
     ['value', 'Implied value', 'c-val'],
-    ['odds', 'Token odds', 'c-odds'],
+    ['tvlrank', 'TVL rank', 'c-tvlrank'],
     ['verdict', 'Farm verdict', 'c-verdict'],
   ];
 
@@ -189,7 +190,6 @@
     const body = rows
       .map((r) => {
         const bar = Math.max(2, Math.min(100, (Math.log(Math.max(1, r.implied_value_usd)) / logMax) * 100));
-        const oddsCls = r.token_odds >= 0.35 ? ' hi' : r.token_odds >= 0.18 ? ' mid' : '';
         const pos = (v) => ((Math.max(1, Math.min(R.counts.board, v)) - 1) / Math.max(1, R.counts.board - 1)) * 100;
         const left = pos(r.p10_rank);
         const right = pos(r.p90_rank);
@@ -202,8 +202,8 @@
           <td class="c-d7"><span class="d7">${pct(r.change_7d)}</span></td>
           <td class="c-age"><span class="age">${ageText(r.age_days)}</span></td>
           <td class="c-val"><div class="value"><b>${moneyShort(r.implied_value_usd)}</b><span class="bar"><i style="width:${bar}%"></i></span></div></td>
-          <td class="c-odds"><span class="odds${oddsCls}" title="Held-out logistic score: ${(r.token_odds * 100).toFixed(1)}%">${Math.round(r.token_odds * 100)}%</span></td>
-          <td class="c-verdict"><div class="verdict">${esc(r.verdict)}</div></td>
+          <td class="c-tvlrank" title="TVL rank among the ${R.counts.protocols} protocols in the snapshot"><span class="tr">#${r.tvl_rank}</span></td>
+          <td class="c-verdict"><div class="verdict" title="${esc(r.verdict)}">${esc(verdictShort(r.verdict))}</div></td>
         </tr>`;
       })
       .join('');
@@ -219,7 +219,7 @@
 
   function presetNote() {
     if (state.preset === 'watchlist') {
-      return `<p class="preset">Watchlist view — all ${R.counts.watchlist} protocols at or above ${moneyShort(R.floor_usd)} that record no token, sorted by TVL. Every one is ranked in the ledger below.</p>`;
+      return `<p class="preset">Watchlist view — all ${R.counts.watchlist} protocols at or above ${moneyShort(R.floor_usd)} that record no token, in rank order. Every one is ranked in the ledger below.</p>`;
     }
     if (state.preset === 'growth') {
       return `<p class="preset">Growth view — the ledger sorted by seven-day TVL change. Fast movers first; the implied-value ranking is #1 to #${R.counts.board}.</p>`;
@@ -227,12 +227,15 @@
     return '';
   }
 
+  function legendHTML() {
+    return `<p class="legend"><b>Implied value</b> is the Huber size curve at the row's TVL, times its seven-day growth and its maturity without a token. <b>#</b> under the value is the row's TVL rank among all ${R.counts.protocols} protocols in the snapshot — how big it is, not where it ranks here. No odds are claimed: token status is not predictable from these fields, so the board prices the record it can see.</p>`;
+  }
   function renderBoard() {
     toolbar.style.display = '';
     document.getElementById('tape').style.display = '';
     document.getElementById('tape').innerHTML = tapeHTML();
     toolbar.innerHTML = toolbarHTML();
-    view.innerHTML = `${presetNote()}<div class="panel-wrap"><div class="table-wrap" id="tw"></div></div>`;
+    view.innerHTML = `${presetNote()}${state.preset ? '' : legendHTML()}<div class="panel-wrap"><div class="table-wrap" id="tw"></div></div>`;
     bindToolbar();
     renderRows();
   }
@@ -347,6 +350,22 @@
     const peersList = comps(r);
     const growthNote = r.change_7d === null ? 'no seven-day report: neutral' : `${r.change_7d >= 0 ? '+' : ''}${r.change_7d.toFixed(2)}% over seven days`;
     const ageNote = r.age_days === null ? 'age unknown: neutral 1.00' : `${ageText(r.age_days)} since ${r.listed_at}`;
+    // Sensitivity is arithmetic on this row's own factors: no new claim, just the slope of the curve.
+    const b1 = R.curve.b1;
+    const M = R.model;
+    const gAt = (c7) => 1 + (Math.min(M.growth_cap, Math.max(M.growth_floor, c7)) / 100) * M.growth_weight;
+    const cur7 = r.change_7d ?? 0;
+    const growthRatio = gAt(cur7 + 20) / gAt(cur7);
+    const matAt = (d) => M.maturity_floor + M.maturity_range * (1 - Math.exp(-Math.min(Math.max(d, 0), M.maturity_days * 6) / M.maturity_days));
+    const matRatio = r.age_days === null ? 1 : matAt(r.age_days + 730) / matAt(r.age_days);
+    const sens = [
+      ['TVL +50%', Math.pow(1.5, b1)],
+      ['TVL −30%', Math.pow(0.7, b1)],
+      [`7d change to +${(cur7 + 20).toFixed(0)}%`, growthRatio],
+      ['Two more years, no token', matRatio],
+    ]
+      .map(([lab, k]) => `<tr><td>${lab}</td><td class="m">×${k.toFixed(2)}</td><td class="v">${moneyShort(Math.round(r.implied_value_usd * k))}</td></tr>`)
+      .join('');
     const steps = r.farm_steps
       .map((s) => {
         const p = stepParts(s);
@@ -368,7 +387,7 @@
           <div class="s"><span class="k">TVL</span><span class="v">${moneyShort(r.tvl_usd)}</span></div>
           <div class="s"><span class="k">7d TVL change</span><span class="v">${r.change_7d === null ? '—' : `${r.change_7d >= 0 ? '+' : ''}${r.change_7d.toFixed(2)}%`}</span></div>
           <div class="s"><span class="k">Age without a token</span><span class="v">${ageText(r.age_days)} <small>${r.age_days === null ? 'unknown' : 'tracked'}</small></span></div>
-          <div class="s"><span class="k">Token odds</span><span class="v">${(r.token_odds * 100).toFixed(1)}% <small>logistic score</small></span></div>
+          <div class="s"><span class="k">TVL rank</span><span class="v">#${r.tvl_rank} <small>of ${R.counts.protocols}</small></span></div>
           <div class="s"><span class="k">Base from peers</span><span class="v">${moneyShort(r.base_value_usd)}</span></div>
           <div class="s"><span class="k">Bootstrap rank</span><span class="v">${r.p10_rank}–${r.p90_rank} <small>P10–P90</small></span></div>
         </div>
@@ -386,9 +405,11 @@
             <h2>Where the rank could land</h2>
             ${rangeCard(r)}
             <div class="note">Two hundred seeded draws resample the peer residuals of the curve and re-rank every row. The band is the middle 80% of this row's rank; its width is the fit's honest uncertainty, not a trading range.</div>
-            <div class="gauge" aria-label="Token odds ${(r.token_odds * 100).toFixed(1)} percent"><i style="width:${(r.token_odds * 100).toFixed(1)}%"></i><u style="left:${(r.token_odds * 100).toFixed(1)}%"></u></div>
-            <div class="oddsline"><b>${(r.token_odds * 100).toFixed(1)}%</b><span>chance a token is already recorded · held-out AUC ${R.odds.auc.toFixed(2)}, Brier ${R.odds.brier.toFixed(3)}</span></div>
-            <div class="note">The odds model reads only log TVL, age, chain count and seven market-tracked category groups. In this snapshot token status is nearly size-neutral, so the score stays close to the ${(R.odds.positives / R.odds.n * 100).toFixed(0)}% base rate; it is a calibration aid, never a reason on its own.</div>
+            <div class="sens-block">
+              <div class="ob-head"><span class="k">What would move it</span><span class="v">now ${moneyShort(r.implied_value_usd)}</span></div>
+              <table class="sens"><tbody>${sens}</tbody></table>
+              <div class="note">Each line moves one factor and holds the other two: arithmetic on this row's curve and multipliers, not a forecast. The TVL lines use the curve's exponent, ${R.curve.b1.toFixed(3)}.</div>
+            </div>
           </div>
         </div>
         <div class="plan">
@@ -399,7 +420,7 @@
           <h2>Nearest live-token comparisons</h2>
           <table><thead><tr><th>Protocol</th><th>Category</th><th class="r">TVL</th><th class="r">Market cap</th><th class="r">Mkt / TVL</th><th class="r">7d</th></tr></thead>
           <tbody>${peersList
-            .map((c) => `<tr><td>${esc(c.name)} <span class="sl">${esc(c.slug)}</span></td><td>${catText(c.category)}</td><td class="r">${moneyShort(c.tvl_usd)}</td><td class="r">${moneyShort(c.mcap_usd)}</td><td class="r ratio">${(c.mcap_usd / Math.max(1, c.tvl_usd)).toFixed(2)}×</td><td class="r">${c.change_7d === null ? '—' : `${c.change_7d >= 0 ? '+' : ''}${c.change_7d.toFixed(1)}%`}</td></tr>`)
+            .map((c) => `<tr><td>${esc(c.name)} <span class="sl">${esc(c.slug)}</span></td><td>${catText(c.category)}</td><td class="r">${moneyShort(c.tvl_usd)}</td><td class="r">${moneyShort(c.mcap_usd)}</td><td class="r ratio">${(c.mcap_usd / Math.max(1, c.tvl_usd)).toFixed(2)}×</td><td class="r">${pct(c.change_7d)}</td></tr>`)
             .join('')}</tbody></table>
           <p class="note">Closest by TVL, with a same-category preference. Their market cap over TVL is the market's own multiple; the curve above is the fit of that multiple across ${R.curve.n} market-tracked trading protocols. A ratio far from the peers is a question, not a promise.</p>
         </div>
@@ -419,7 +440,6 @@
     state.sort = 'value';
     if (state.preset === 'watchlist') {
       state.watch = true;
-      state.sort = 'tvl';
     } else if (state.preset === 'growth') {
       state.sort = 'growth';
     }
