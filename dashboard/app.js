@@ -26,7 +26,9 @@
     if (v === null || v === undefined || !Number.isFinite(v)) return '<span class="flat">—</span>';
     const cls = v > 0.05 ? 'up' : v < -0.05 ? 'down' : 'flat';
     const arrow = v > 0.05 ? '▲' : v < -0.05 ? '▼' : '·';
-    const val = Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
+    // Four-digit weekly moves exist in this snapshot (Shift DeFi's +4448%): an integer reads as data,
+    // a decimal reads as a bug.
+    const val = Math.abs(v) >= 1000 ? String(Math.round(v)) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
     return `<span class="${cls}">${arrow} ${val}%</span>`;
   }
   function ageText(days) {
