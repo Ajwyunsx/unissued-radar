@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
 <title>Unissued — the pre-token ledger</title>
 <meta name="description" content="Protocols that record no token, ranked by what one would be worth if the record held still, with the cost and time of farming each.">
 <link rel="stylesheet" href="app.css">
@@ -14,33 +15,38 @@
     <div class="wordmark"><span class="mark">◆</span>Unissued</div>
     <div class="dateline">
       <span>Pre-token ledger</span>
-      <span>as of <b id="asof">—</b></span>
-      <span>model <b id="modelver">—</b></span>
+      <span>Snapshot <b id="asof">2026-11-14</b></span>
+      <span>Model <b id="modelver">unissued-1.2b</b></span>
     </div>
   </div>
   <div class="mast-body">
     <p class="dek">A protocol's launch is the token it may issue one day. This ledger asks what that token would be worth if the protocol's record held still — and what a reader would pay, in dollars and days, to farm it first.</p>
-    <div class="evidence" id="evidence"></div>
+    <div class="strip">
+      <p class="ev" id="evidence"><b>Value</b> — a Huber log–log curve on the snapshot's own 51 market-tracked peers, times seven-day growth, times time without a token; held-out R² 0.16, median miss ×2.8, and every rank carries a 200-draw bootstrap band. Sensitivity is shown per protocol, one factor at a time. <b>No odds</b> — a boosted-tree test for token status scored at chance once leaked rows were removed (<b>tools/fit_odds.py</b> reproduces it), so the board prices the record it can see.</p>
+      <div class="stats" id="stats"></div>
+    </div>
   </div>
 </header>
 <section class="tape" id="tape" aria-label="Protocols whose token already trades"></section>
 <nav class="bar" id="toolbar" aria-label="Filters"></nav>
+<div class="dist" id="dist" style="display:none" aria-label="Sectors in the filtered view"></div>
 <main id="view" tabindex="-1"></main>
 <footer class="foot">
   <div>
     <h2>Method</h2>
-    <p>Peers are the <b id="f-peers">51</b> protocols whose recorded token has a market cap of $1M or more and whose market cap tracks its TVL — DEX, lending, CDP, yield, basis, derivatives, options, prediction and curator venues. The other <b id="f-excluded">59</b> of the <b id="f-peers-all">110</b> token records are held out of the fit, not out of the score: a CEX, a bridge, a liquid-staking or restaking receipt, a stablecoin, an RWA wrapper or a chain trades on things other than the money it custodies, so its market cap does not follow its TVL. A Huber-reweighted log-log curve, log mcap = b₀ + b₁ log TVL, is fit on the curated peers in three passes and validated on five folds by slug hash against every peer, curated or not. Held-out R² <b id="m-r2">0.16</b>, MAPE <b id="m-mape">176%</b>, and a held-out median miss of ×<b id="m-miss">2.8</b> — the median prediction is off by that factor, up or down — against <b id="m-r2-all">0.19</b> and <b id="m-mape-all">186%</b> for the same fit on all peers: the curated curve is the one used. A pre-token protocol's base is that curve at its TVL; growth multiplies it by 1 + 0.35 × clamp(7d, −50%, +100%); maturity by 0.70 + 0.45 × (1 − e^(−age/600)), a neutral 1.00 when age is unknown. Implied value is the product, in whole dollars. Read the rank range with the point, never instead of it. Token odds are deliberately absent. A gradient-boosted model was built for this page — 500 trees of depth 5, log loss, six fields — trained on 1,131 live DefiLlama protocols, and it scored AUC 0.729 here. That number was wrong: 731 of the 758 snapshot slugs were also in the training fetch, so the model had already seen the rows it was scored on. Removing every shared slug leaves 400 training rows, and the honest out-of-sample score falls to 0.526 — chance. Token status cannot be recovered from TVL, category, chain count or seven-day change, so no odds are shown; <code>tools/fit_odds.py</code> reproduces the audit. The board prices the record it can see instead: <b id="m-proto">758</b> protocols, <b id="m-live">128</b> of which carry a market cap and are listed apart, and <b id="m-board">198</b> ranked pre-token rows. Rank ranges resample the curve's residuals 200 times under a seeded PRNG (mulberry32, seed 20261210). A farm verdict is implied/TVL × $100k × a 6% airdrop share ÷ 104 weeks.</p>
+    <p>Peers are the <b id="f-peers">51</b> protocols whose recorded token has a market cap of $1M or more and whose market cap tracks its TVL — DEX, lending, CDP, yield, basis, derivatives, options, prediction and curator venues. The other <b id="f-excluded">59</b> of the <b id="f-peers-all">110</b> token records are held out of the fit, not out of the score: a CEX, a bridge, a liquid-staking or restaking receipt, a stablecoin, an RWA wrapper or a chain trades on things other than the money it custodies. A Huber-reweighted log–log curve, log mcap = b₀ + b₁ log TVL, is fit on the curated peers in three passes and validated on five folds by slug hash. Held-out R² <b id="m-r2">0.16</b>, MAPE <b id="m-mape">176%</b>, and a median miss of ×<b id="m-miss">2.8</b> — against <b id="m-r2-all">0.19</b> and <b id="m-mape-all">186%</b> for all peers: the curated curve is the one used. A pre-token protocol's base is that curve at its TVL; growth multiplies it by 1 + 0.35 × clamp(7d, −50%, +100%); maturity by 0.70 + 0.45 × (1 − e^(−age/600)), a neutral 1.00 when age is unknown. Implied value is the product, in whole dollars. Rank ranges resample the curve's residuals 200 times under a seeded PRNG (mulberry32, seed 20261210). A farm figure is implied ÷ TVL × $100k × a 6% airdrop share ÷ 104 weeks.</p>
   </div>
   <div>
     <h2>Data</h2>
-    <p id="f-source">—</p>
-    <p>The floor is $50M of TVL. The watchlist is the snapshot's own rule: at or above the floor, no token recorded, and not a wrapped, staked or bridged product of one that trades. A protocol below the floor is no worse a subject, so the ledger adds the 158 below it with the most TVL. Rows say a protocol <em>records</em> no token; that is DefiLlama's record, not proof it has none.</p>
+    <p id="f-source">Snapshot: DefiLlama — as of 2026-11-14; 758 protocols at or above $5M of TVL; the floor is $50,000,000.</p>
+    <p>The watchlist is the snapshot's own rule: at or above the floor, no token recorded, and not a wrapped, staked or bridged product of one that trades. A protocol below the floor is no worse a subject, so the ledger adds the 158 below it with the most TVL. Rows say a protocol <em>records</em> no token; that is DefiLlama's record, not proof it has none.</p>
   </div>
   <div>
     <h2>Disclaimer</h2>
     <p>Every dollar figure is this entry's own estimate, not a prediction, an offer or advice. A token may never be issued; a farm may return nothing; a claim page may be a copy. Never pay a fee to claim, and never farm more than you can lose.</p>
   </div>
 </footer>
+<p class="colophon"><b>◆</b> Paper #f7f4ee · ink #191916 · vermillion #b23a2c · 4/8px grid · hairline rules · Georgia for the voice, ui-monospace for the figures.</p>
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>

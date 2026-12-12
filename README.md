@@ -4,7 +4,9 @@
 [![rank](https://make.fun/badge/token-radar-01/Ajwyunsx/unissued-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/Ajwyunsx/unissued-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Unissued — a pre-token ledger. It reads the sealed snapshot of every protocol DefiLlama tracks, fits a Huber-reweighted log-log value curve on the protocols whose token already trades, and ranks the 198 protocols that record no token by what one would be worth if the record held still. Each row carries a bootstrap rank range, its TVL rank in the snapshot, and a farm plan priced in dollars and days.
+Unissued — a pre-token ledger. It reads the sealed snapshot of every protocol DefiLlama tracks, fits a Huber-reweighted log-log value curve on the protocols whose token already trades, and ranks the 198 protocols that record no token by what one would be worth if the record held still. Each row carries a bootstrap rank range and a farm plan priced in dollars and days; the detail page adds its TVL rank, a one-factor-at-a-time sensitivity table and the nearest live-token comparisons.
+
+The page is a paper ledger — warm paper, near-black ink, one vermillion accent, Georgia for the voice and ui-monospace for the figures, hairline rules on a 4/8px grid. The board is a table with sortable columns (the active sort carries ▲/▼), a search field, sector and minimum-TVL filters, a watchlist toggle and a sector distribution for whatever is in view. No network, no framework, no clock: every figure is a function of the data.
 
 ## The model (v1.2b)
 
@@ -25,7 +27,7 @@ node tools/audit_gate.mjs     # caps: dossier <= 1.5 MiB, text <= 64 KiB, dashbo
 
 ```sh
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input /input/snapshot.json
-node tools/shoot.mjs out screenshots    # re-render the three screenshots at 1440px
+node tools/shoot.mjs out screenshots    # 1440px shots, trimmed with python3 + Pillow
 ```
 
 ---
